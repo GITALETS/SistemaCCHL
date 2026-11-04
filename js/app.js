@@ -551,13 +551,34 @@ const INSTRUCTORS_BEFORE_2018 = [
 // Instructores por defecto (Apunta a los 31 instructores vigentes 2018+)
 const DEFAULT_INSTRUCTORS = INSTRUCTORS_2018_ONWARDS;
 
-// Helper: Determina la lista de instructores aplicable según la fecha del curso (antes de 2018 -> 88 históricos, 2018+ -> 31 nuevos)
+// Instructores exclusivos del periodo anterior a 2018 (57 instructores antiguos, no presentes en 2018+)
+// Garantiza que al seleccionar aleatorio para fechas < 2018, NO se tomen instructores de 2018 en adelante y viceversa
+const INSTRUCTORS_HISTORIC_EXCLUSIVE = INSTRUCTORS_BEFORE_2018.filter(
+    name => !INSTRUCTORS_2018_ONWARDS.includes(name)
+);
+
+// Helper: Determina la lista completa de instructores autorizados para la fecha
 function getInstructorsForDate(date) {
     if (!date) return (AppState.instructors && AppState.instructors.length > 0) ? AppState.instructors : INSTRUCTORS_2018_ONWARDS;
     const d = date instanceof Date ? date : new Date(date);
     const year = d.getFullYear();
     if (!isNaN(year) && year < 2018) {
         return INSTRUCTORS_BEFORE_2018;
+    }
+    return (AppState.instructors && AppState.instructors.length > 0) ? AppState.instructors : INSTRUCTORS_2018_ONWARDS;
+}
+
+// Helper: Pool para selección ALEATORIA estricta
+// Fechas < 2018 -> toma exclusivamente de los 57 antiguos (sin tocar los de 2018+)
+// Fechas >= 2018 -> toma exclusivamente de los 31 actuales (sin tocar los antiguos jubilados/bajas)
+function getRandomInstructorsPoolForDate(date) {
+    if (!date) return (AppState.instructors && AppState.instructors.length > 0) ? AppState.instructors : INSTRUCTORS_2018_ONWARDS;
+    const d = date instanceof Date ? date : new Date(date);
+    const year = d.getFullYear();
+    if (!isNaN(year) && year < 2018) {
+        return (INSTRUCTORS_HISTORIC_EXCLUSIVE && INSTRUCTORS_HISTORIC_EXCLUSIVE.length > 0)
+            ? INSTRUCTORS_HISTORIC_EXCLUSIVE
+            : INSTRUCTORS_BEFORE_2018;
     }
     return (AppState.instructors && AppState.instructors.length > 0) ? AppState.instructors : INSTRUCTORS_2018_ONWARDS;
 }
@@ -1335,7 +1356,7 @@ function normalizeInstructorCatalog(names, stripLegacyPrefix = false) {
 }
 
 function pickRandomInstructor(excludeName = '', date = null) {
-    const pool = getInstructorsForDate(date);
+    const pool = getRandomInstructorsPoolForDate(date);
     const available = pool.filter(inst => inst !== excludeName);
     if (available.length === 0) return pool[0] || '';
     const randIdx = Math.floor(Math.random() * available.length);
@@ -3129,11 +3150,29 @@ function renderCoursesTableForActiveWorker() {
         const startVal = course.startDate ? course.startDate.toISOString().split('T')[0] : '';
 
         let instOptionsHtml = `<option value="random" ${course.instructorMode === 'random' ? 'selected' : ''}>Aleatorio (${course.randomInstructor})</option>`;
-        const courseInstructors = getInstructorsForDate(course.endDate);
-        courseInstructors.forEach(inst => {
-            const isSel = course.instructorMode === 'manual' && course.manualInstructor === inst;
-            instOptionsHtml += `<option value="${inst}" ${isSel ? 'selected' : ''}>${inst}</option>`;
-        });
+        const courseYearVal = course.endDate ? (course.endDate instanceof Date ? course.endDate.getFullYear() : new Date(course.endDate).getFullYear()) : null;
+        const isHistoricCourse = (courseYearVal !== null && !isNaN(courseYearVal) && courseYearVal < 2018);
+
+        if (isHistoricCourse) {
+            instOptionsHtml += `<optgroup label="--- Instructores Antiguos (< 2018) ---">`;
+            INSTRUCTORS_HISTORIC_EXCLUSIVE.forEach(inst => {
+                const isSel = course.instructorMode === 'manual' && course.manualInstructor === inst;
+                instOptionsHtml += `<option value="${inst}" ${isSel ? 'selected' : ''}>${inst}</option>`;
+            });
+            instOptionsHtml += `</optgroup>`;
+            instOptionsHtml += `<optgroup label="--- Otros Instructores Autorizados (Vigentes) ---">`;
+            INSTRUCTORS_2018_ONWARDS.forEach(inst => {
+                const isSel = course.instructorMode === 'manual' && course.manualInstructor === inst;
+                instOptionsHtml += `<option value="${inst}" ${isSel ? 'selected' : ''}>${inst}</option>`;
+            });
+            instOptionsHtml += `</optgroup>`;
+        } else {
+            const courseInstructors = getInstructorsForDate(course.endDate);
+            courseInstructors.forEach(inst => {
+                const isSel = course.instructorMode === 'manual' && course.manualInstructor === inst;
+                instOptionsHtml += `<option value="${inst}" ${isSel ? 'selected' : ''}>${inst}</option>`;
+            });
+        }
         instOptionsHtml += `<option value="__custom__">+ Otro instructor...</option>`;
 
         let nameCellHtml = `<div style="display:flex; flex-direction:column; gap:2px;"><div style="display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap;"><span>${course.name}</span>`;
@@ -3342,7 +3381,7 @@ function shuffleInstructorsForActiveWorker() {
     }
 
     AppState.workerCoursesList.forEach((c) => {
-        const pool = getInstructorsForDate(c.endDate);
+        const pool = getRandomInstructorsPoolForDate(c.endDate);
         if (pool.length > 0) {
             const randIdx = Math.floor(Math.random() * pool.length);
             const picked = pool[randIdx];
@@ -3358,7 +3397,7 @@ function shuffleInstructorsForActiveWorker() {
         const curr = AppState.workerCoursesList.find(c => c.id === activePreviewCourseId);
         if (curr) selectCourseForPreview(curr);
     }
-    showNotification("Instructores variados correctamente según la fecha de cada curso.");
+    showNotification("Instructores variados correctamente respetando la separación de actuales y antiguos.");
 }
 
 function updateCourseEndDate(id, val) {
@@ -4970,7 +5009,7 @@ function varyQuickInstructor() {
     const input = document.getElementById('quick-c-instructor');
     if (!input) return;
     const endInput = document.getElementById('quick-c-end-date');
-    const pool = getInstructorsForDate(endInput ? endInput.value : null);
+    const pool = getRandomInstructorsPoolForDate(endInput ? endInput.value : null);
     if (pool.length === 0) return;
     const randIdx = Math.floor(Math.random() * pool.length);
     input.value = pool[randIdx];
