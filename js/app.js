@@ -421,47 +421,147 @@ function preprocessTemplateXml(templateFileBuffer, includeLegend = false, isLoop
 // Web Audio Synthesizer for offline sound effects (Disabled per user request)
 function playSound(type) {}
 
-// Instructores por defecto (38 nombres oficiales de LISTADO GENERAL.xlsx)
-const DEFAULT_INSTRUCTORS = [
-    "MARCELA TALAVERA NEIRA",
+// Catálogo de Nuevos Instructores Oficiales (Vigentes / 2018 en adelante) - 31 instructores únicos
+const INSTRUCTORS_2018_ONWARDS = [
+    "JORGE ALVAREZ GONZALEZ",
+    "ERYBENALY ABARCA VARGAS",
+    "SERGIO CALDERON ENRIQUEZ",
+    "LAURO CABRERA GAYOSSO",
+    "HELADIO CHAVEZ ORNELAS",
+    "MANUEL RAYMUNDO CORTES CORTES",
+    "MARCO ANTONIO ESTRADA AMADOR",
+    "CRISTIAN FRANCISCO VILLA",
+    "ERNESTO GARDUÑO RAMIREZ",
+    "JUAN SALVADOR GARCIA RODRIGUEZ",
+    "MANUEL ALEJANDRO GONZALEZ BELTRAN",
+    "ROSA NALLELY GONZALEZ FLORES",
     "JAVIER GONZALEZ NAVARRETE",
+    "JOSE ALFONSO LARA OLGUIN",
+    "GUILLERMO DAVID LUQUEÑO CARCAMO",
+    "MISSAEL MEDINA MORENO",
+    "VICTOR MONTIEL BEJAR",
+    "JOSE ARTURO MORENO GARCIA",
+    "JAIME MONROY VERGARA",
+    "ERICK OROZCO MARTINEZ",
+    "EDSON RAFAEL PACHECO BARRIGA",
+    "EDDER JAVIER PACHECO REYES",
+    "FABIOLA RAMIREZ AGUILAR",
+    "MANUEL ANTONIO RODAS SOBERANO",
+    "JOSE ANTONIO RUIZ DAVILA",
+    "ARMANDO ESAU RUIZ SANCHEZ",
+    "RUBEN JESUS SANTOYO VILLANUEVA",
+    "ROBERTO AUGUSTO TABOADA JIMENEZ",
+    "MARCELA TALAVERA NEIRA",
+    "URIEL RAMON TERREZ MENDEZ",
+    "FRANCISCO GUADALUPE XAVIER MILLAN"
+];
+
+// Catálogo de Instructores Históricos (Cursos antes del 2018 hacia atrás) - 88 instructores únicos (sin duplicados)
+const INSTRUCTORS_BEFORE_2018 = [
+    "ALEJANDRO CALDERON HERRERA",
+    "ALMA NYDIA ESPINDOLA BECERRIL",
+    "ANTONIO RAMIREZ GARCIA",
+    "ANTONIO VALENCIA CANDELAS",
+    "ARMANDO ESAU RUIZ SANCHEZ",
+    "ARMANDO MENDIETA PABLO",
+    "ARMANDO SALVADOR MORALES",
+    "CARLOS RANGEL PEÑA",
+    "CESAR ALEJANDRE GARCIA",
+    "CESAR EDUARDO PADILLA ARREOLA",
+    "CRISTIAN FRANCISCO VILLA",
+    "DARIO CARDENAS PEREZ",
+    "DIANA CRISTINA CEJA CERVANTES",
+    "EDDER JAVIER PACHECO REYES",
     "EDSON RAFAEL PACHECO BARRIGA",
     "ERASTO SOSA JIMENEZ",
-    "HELADIO CHAVEZ ORNELAS",
-    "MANUEL ALEJANDRO GONZALEZ BELTRAN",
-    "RUBEN JESUS SANTOYO VILLANUEVA",
-    "JOSE ALFONSO LARA OLGUIN",
-    "ERYBENALY ABARCA VARGAS",
-    "JAIME MONROY VERGARA",
-    "GUILLERMO DAVID LUQUEÑO CARCAMO",
-    "EDDER JAVIER PACHECO REYES",
-    "FRANCISCO GUADALUPE XAVIER MILLAN",
-    "ARMANDO ESAU RUIZ SANCHEZ",
-    "URIEL RAMON TERREZ MENDEZ",
-    "JOSE ARTURO MORENO GARCIA",
-    "JORGE ALVAREZ GONZALEZ",
-    "JOSE ANTONIO RUIZ DAVILA",
-    "ROBERTO AUGUSTO TABOADA JIMENEZ",
-    "LAURO CABRERA GAYOSSO",
-    "ERNESTO GARDUÑO RAMIREZ",
-    "JOSE DE JESUS CARDENAS NERI",
-    "ROSA NALLELY GONZALEZ FLORES",
-    "MANUEL RAYMUNDO CORTES CORTES",
-    "JOSE ALFREDO FUENTES VAZQUEZ",
-    "VICTOR HUGO CISNEROS GASPAR",
-    "FABIOLA RAMIREZ AGUILAR",
-    "SERGIO CALDERON ENRIQUEZ",
-    "JOSE RIVER CELIS PRECIADO",
-    "MANUEL ANTONIO RODAS SOBERANO",
-    "MIGUEL ANGEL JIMENEZ LOPEZ",
-    "CRISTIAN FRANCISCO VILLA",
-    "ERICK OROZCO MARTINEZ",
-    "EZEQUIEL MENDEZ VICENTE",
     "ERICK DAVID VILLEGAS HERNANDEZ",
-    "VICTOR MONTIEL BEJAR",
+    "ERICK OROZCO MARTINEZ",
+    "ERNESTO GARDUÑO RAMIREZ",
+    "ERYBENALY ABARCA VARGAS",
+    "FABIOLA RAMIREZ AGUILAR",
+    "FIDEL ANGEL AVILA SERRATO",
+    "FRANCISCO ANTONIO DE LA CRUZ REGALADO",
+    "FRANCISCO GUADALUPE XAVIER MILLAN",
+    "FRANCISCO RICARDO LOPEZ LOPEZ",
+    "GERMAN HERNANDEZ JIMENEZ",
+    "GILBERTO LEON GARCIA",
+    "GUILLERMO DAVID LUQUEÑO CARCAMO",
+    "GUILLERMO MARIN LOBATO",
+    "HECTOR DANIEL VILLANUEVA HERNANDEZ",
+    "HECTOR SEGUNDO LOPEZ",
+    "HELADIO CHAVEZ ORNELAS",
+    "JAIME MONROY VERGARA",
+    "JAVIER GONZALEZ NAVARRETE",
+    "JOEL BERNAL OCAMPO",
+    "JORGE ABRAHAM GARCIA LOPEZ",
+    "JORGE ALVAREZ GONZALEZ",
+    "JORGE EDUARDO MAYA ZARAGOZA",
+    "JOSE ALFONSO LARA OLGUIN",
+    "JOSE ALFREDO FUENTES VAZQUEZ",
+    "JOSE ANTONIO RUIZ DAVILA",
+    "JOSE ARTURO MORENO GARCIA",
+    "JOSE DE JESUS CARDENAS NERI",
+    "JOSE DE JESUS CORIA PEDRAZA",
     "JOSE EZEQUIEL FLETES HERNANDEZ",
-    "VICTOR MANUEL ORTEGA SERVIN"
+    "JOSE MANUEL ALTA MEDRANO",
+    "JOSE RIVER CELIS PRECIADO",
+    "JUAN ALBERTO VAZQUEZ HERNANDEZ",
+    "JUAN JAVIER GARCIA GONZALEZ",
+    "JUAN SALVADOR GARCIA RODRIGUEZ",
+    "LAURA ELENA URIBE TRUJILLO",
+    "LAURO CABRERA GAYOSSO",
+    "LEONARDO MARTINEZ FUENTES",
+    "LORENA ROMERO CORIA",
+    "LUIS ALBERTO SANCHEZ GARCIA",
+    "MANUEL ALEJANDRO GONZALEZ BELTRAN",
+    "MANUEL ANTONIO RODAS SOBERANO",
+    "MANUEL RAYMUNDO CORTES CORTES",
+    "MARCELA TALAVERA NEIRA",
+    "MARCO ANTONIO ESTRADA AMADOR",
+    "MARIO ZACARIAS CABRERA",
+    "MIGUEL ANGEL JIMENEZ LOPEZ",
+    "MIGUEL ANGEL RAMIREZ REYES",
+    "MISSAEL MEDINA MORENO",
+    "NORMA ALEJANDRA PEDRAZA FLORES",
+    "OLIVIER TOVAR BARRAGAN",
+    "PEDRO ANTONIO MARTINEZ MENDOZA",
+    "PEDRO DANIEL PIERLUISSI ZAMUDIO",
+    "RAMON ALBERTO VAZQUEZ CHAVEZ",
+    "RAMSES CARO CUEVAS",
+    "RAUL VENTURA PULIDO",
+    "RENE LUCAS VAZQUEZ",
+    "RICARDO FABIAN LUGO OJEDA",
+    "ROBERTO AUGUSTO TABOADA JIMENEZ",
+    "RODRIGO CARMONA HERNANDEZ",
+    "ROGELIO IVAN GOMEZ RANGEL",
+    "ROSA ISELA MARINO BARRERA",
+    "ROSA NALLELY GONZALEZ FLORES",
+    "RUBEN JESUS SANTOYO VILLANUEVA",
+    "SERGIO CALDERON ENRIQUEZ",
+    "URIEL RAMON TERREZ MENDEZ",
+    "VICENTE BORIS GAMBOA COLLI",
+    "VICTOR HUGO CISNEROS GASPAR",
+    "VICTOR MANUEL ORTEGA SERVIN",
+    "VICTOR MONTIEL BEJAR",
+    "VICTOR MORALES CHAVEZ",
+    "WILFRIDO SANCHEZ GARCIA",
+    "WILFRIDO ZATARAIN LIZARRAGA"
 ];
+
+// Instructores por defecto (Apunta a los 31 instructores vigentes 2018+)
+const DEFAULT_INSTRUCTORS = INSTRUCTORS_2018_ONWARDS;
+
+// Helper: Determina la lista de instructores aplicable según la fecha del curso (antes de 2018 -> 88 históricos, 2018+ -> 31 nuevos)
+function getInstructorsForDate(date) {
+    if (!date) return (AppState.instructors && AppState.instructors.length > 0) ? AppState.instructors : INSTRUCTORS_2018_ONWARDS;
+    const d = date instanceof Date ? date : new Date(date);
+    const year = d.getFullYear();
+    if (!isNaN(year) && year < 2018) {
+        return INSTRUCTORS_BEFORE_2018;
+    }
+    return (AppState.instructors && AppState.instructors.length > 0) ? AppState.instructors : INSTRUCTORS_2018_ONWARDS;
+}
+
 
 // Global State
 const AppState = {
@@ -1234,9 +1334,10 @@ function normalizeInstructorCatalog(names, stripLegacyPrefix = false) {
     return normalized;
 }
 
-function pickRandomInstructor(excludeName = '') {
-    const available = AppState.instructors.filter(inst => inst !== excludeName);
-    if (available.length === 0) return '';
+function pickRandomInstructor(excludeName = '', date = null) {
+    const pool = getInstructorsForDate(date);
+    const available = pool.filter(inst => inst !== excludeName);
+    if (available.length === 0) return pool[0] || '';
     const randIdx = Math.floor(Math.random() * available.length);
     return available[randIdx];
 }
@@ -1299,7 +1400,7 @@ function loadStaticConfig() {
 
     // Load Instructors Catalog
     // Load Instructors Catalog - Catálogo oficial exclusivo de 38 instructores de LISTADO GENERAL.xlsx
-    const CURRENT_INSTRUCTORS_VERSION = '2026_listado_general_oficial_38';
+    const CURRENT_INSTRUCTORS_VERSION = '2026_listado_general_oficial_31_v2';
     const storedVersion = localStorage.getItem('cfe_instructors_catalog_version');
     const storedInst = localStorage.getItem('cfe_instructors_catalog');
     const shouldStripLegacyPrefix = localStorage.getItem('cfe_instructors_prefix_cleaned_v1') !== 'true';
@@ -1841,7 +1942,7 @@ function deleteInstructor(index) {
 function resetInstructorsToDefault() {
     AppState.instructors = normalizeInstructorCatalog(DEFAULT_INSTRUCTORS, false);
     localStorage.setItem('cfe_instructors_catalog', JSON.stringify(AppState.instructors));
-    localStorage.setItem('cfe_instructors_catalog_version', '2026_listado_general_oficial_38');
+    localStorage.setItem('cfe_instructors_catalog_version', '2026_listado_general_oficial_31_v2');
     updateInstructorsDatalist();
     renderInstructorsManager();
     if (AppState.selectedWorker) {
@@ -2928,12 +3029,8 @@ function loadCoursesForSelectedWorker(resetSelection) {
             if (fuzzyKey) endDate = kardexCoursesMap[fuzzyKey];
         }
 
-        // Assign random instructor from catalog
-        let randInst = '';
-        if (AppState.instructors.length > 0) {
-            const randIdx = Math.floor(Math.random() * AppState.instructors.length);
-            randInst = AppState.instructors[randIdx];
-        }
+        // Assign random instructor from catalog matching date condition (< 2018 or >= 2018)
+        let randInst = pickRandomInstructor('', endDate);
 
         const courseObj = {
             id: currentId++,
@@ -3032,7 +3129,8 @@ function renderCoursesTableForActiveWorker() {
         const startVal = course.startDate ? course.startDate.toISOString().split('T')[0] : '';
 
         let instOptionsHtml = `<option value="random" ${course.instructorMode === 'random' ? 'selected' : ''}>Aleatorio (${course.randomInstructor})</option>`;
-        AppState.instructors.forEach(inst => {
+        const courseInstructors = getInstructorsForDate(course.endDate);
+        courseInstructors.forEach(inst => {
             const isSel = course.instructorMode === 'manual' && course.manualInstructor === inst;
             instOptionsHtml += `<option value="${inst}" ${isSel ? 'selected' : ''}>${inst}</option>`;
         });
@@ -3243,23 +3341,16 @@ function shuffleInstructorsForActiveWorker() {
         return;
     }
 
-    if (AppState.instructors.length === 0) {
-        showNotification("No hay instructores disponibles en el catálogo.", true);
-        return;
-    }
-
-    let pool = [...AppState.instructors];
-    for (let i = pool.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        [pool[i], pool[j]] = [pool[j], pool[i]];
-    }
-
-    AppState.workerCoursesList.forEach((c, idx) => {
-        const picked = pool[idx % pool.length];
-        c.randomInstructor = picked;
-        c.manualInstructor = picked;
-        c.instructorMode = 'random';
-        saveCourseState(AppState.selectedWorker.name, c);
+    AppState.workerCoursesList.forEach((c) => {
+        const pool = getInstructorsForDate(c.endDate);
+        if (pool.length > 0) {
+            const randIdx = Math.floor(Math.random() * pool.length);
+            const picked = pool[randIdx];
+            c.randomInstructor = picked;
+            c.manualInstructor = picked;
+            c.instructorMode = 'random';
+            saveCourseState(AppState.selectedWorker.name, c);
+        }
     });
 
     renderCoursesTableForActiveWorker();
@@ -3267,12 +3358,13 @@ function shuffleInstructorsForActiveWorker() {
         const curr = AppState.workerCoursesList.find(c => c.id === activePreviewCourseId);
         if (curr) selectCourseForPreview(curr);
     }
-    showNotification("Instructores variados correctamente para los cursos.");
+    showNotification("Instructores variados correctamente según la fecha de cada curso.");
 }
 
 function updateCourseEndDate(id, val) {
     const course = AppState.workerCoursesList.find(c => c.id === id);
     if (course) {
+        const prevYear = course.endDate ? (course.endDate instanceof Date ? course.endDate.getFullYear() : new Date(course.endDate).getFullYear()) : null;
         if (val) {
             course.endDate = new Date(val);
             course.startDate = calculateStartDate(course.endDate, course.hours);
@@ -3283,18 +3375,25 @@ function updateCourseEndDate(id, val) {
             course.manualDate = true;
         }
 
+        const newYear = course.endDate ? course.endDate.getFullYear() : null;
+        const eraChanged = (prevYear === null && newYear !== null) ||
+                           (prevYear !== null && newYear !== null && (prevYear < 2018) !== (newYear < 2018));
+
+        const validPool = getInstructorsForDate(course.endDate);
+        if (eraChanged) {
+            if (course.instructorMode === 'random' || !validPool.includes(course.manualInstructor)) {
+                const newInst = pickRandomInstructor('', course.endDate);
+                course.randomInstructor = newInst;
+                course.manualInstructor = newInst;
+            }
+        }
+
         if (AppState.selectedWorker) {
             saveCourseState(AppState.selectedWorker.name, course);
         }
 
-        // Re-render row dates
-        const row = document.getElementById(`course-row-${id}`);
-        if (row) {
-            const startInput = row.querySelectorAll('input[type="date"]')[1];
-            const endInput = row.querySelectorAll('input[type="date"]')[0];
-            startInput.value = course.startDate ? course.startDate.toISOString().split('T')[0] : '';
-            endInput.style.borderColor = course.endDate ? 'var(--glass-border)' : 'var(--danger)';
-        }
+        // Re-render row dates and refresh instructor options for date era
+        renderCoursesTableForActiveWorker();
 
         if (activePreviewCourseId === id) {
             selectCourseForPreview(course);
@@ -3314,27 +3413,26 @@ function triggerSingleRandomDate(id) {
         course.startDate = calculateStartDate(randDate, course.hours);
         course.manualDate = true;
 
+        const validPool = getInstructorsForDate(course.endDate);
+        if (course.instructorMode === 'random' || !validPool.includes(course.manualInstructor)) {
+            const newInst = pickRandomInstructor('', course.endDate);
+            course.randomInstructor = newInst;
+            course.manualInstructor = newInst;
+        }
+
         if (AppState.selectedWorker) {
             saveCourseState(AppState.selectedWorker.name, course);
         }
 
-        const row = document.getElementById(`course-row-${id}`);
-        if (row) {
-            const endInput = row.querySelectorAll('input[type="date"]')[0];
-            const startInput = row.querySelectorAll('input[type="date"]')[1];
-            endInput.value = randDate.toISOString().split('T')[0];
-            startInput.value = course.startDate.toISOString().split('T')[0];
-            endInput.style.borderColor = 'var(--glass-border)';
-        }
-
-        playSound('click');
+        renderCoursesTableForActiveWorker();
         if (activePreviewCourseId === id) {
             selectCourseForPreview(course);
         }
+
+        playSound('click');
     }
 }
 
-// Bulk action to assign random dates
 function generateRandomDatesForEmptyCourses() {
     if (!AppState.selectedWorker || AppState.workerCoursesList.length === 0) return;
 
@@ -3348,6 +3446,12 @@ function generateRandomDatesForEmptyCourses() {
             course.endDate = randDate;
             course.startDate = calculateStartDate(randDate, course.hours);
             course.manualDate = true;
+            const validPool = getInstructorsForDate(course.endDate);
+            if (course.instructorMode === 'random' || !validPool.includes(course.manualInstructor)) {
+                const newInst = pickRandomInstructor('', course.endDate);
+                course.randomInstructor = newInst;
+                course.manualInstructor = newInst;
+            }
             if (AppState.selectedWorker) {
                 saveCourseState(AppState.selectedWorker.name, course);
             }
@@ -4045,14 +4149,26 @@ function toggleManualCourseForm(show) {
 
         // Populate instructor dropdown
         const instSelect = document.getElementById('manual-c-instructor');
-        if (instSelect) {
+        const manualDateInput = document.getElementById('manual-c-date');
+        const updateManualInstOptions = () => {
+            if (!instSelect) return;
+            const currentSelected = instSelect.value;
             instSelect.innerHTML = '<option value="random">Aleatorio (Selección automática)</option>';
-            AppState.instructors.forEach(inst => {
+            const pool = getInstructorsForDate(manualDateInput ? manualDateInput.value : null);
+            pool.forEach(inst => {
                 const opt = document.createElement('option');
                 opt.value = inst;
                 opt.textContent = inst;
+                if (inst === currentSelected) opt.selected = true;
                 instSelect.appendChild(opt);
             });
+        };
+        if (instSelect) {
+            updateManualInstOptions();
+            if (manualDateInput && !manualDateInput._hasInstListener) {
+                manualDateInput.addEventListener('change', updateManualInstOptions);
+                manualDateInput._hasInstListener = true;
+            }
         }
 
         // Clear/reset inputs
@@ -4852,9 +4968,12 @@ function handleQuickKardexUpload(event) {
 
 function varyQuickInstructor() {
     const input = document.getElementById('quick-c-instructor');
-    if (!input || AppState.instructors.length === 0) return;
-    const randIdx = Math.floor(Math.random() * AppState.instructors.length);
-    input.value = AppState.instructors[randIdx];
+    if (!input) return;
+    const endInput = document.getElementById('quick-c-end-date');
+    const pool = getInstructorsForDate(endInput ? endInput.value : null);
+    if (pool.length === 0) return;
+    const randIdx = Math.floor(Math.random() * pool.length);
+    input.value = pool[randIdx];
 }
 
 function resetQuickJefesDefaults() {
