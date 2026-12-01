@@ -42,13 +42,13 @@ function openDB() {
     });
 }
 
-async function saveAsset(id, name, data) {
+async function saveAsset(id, name, data, extra = {}) {
     try {
         const db = await openDB();
         return new Promise((resolve, reject) => {
             const tx = db.transaction('assets', 'readwrite');
             const store = tx.objectStore('assets');
-            const request = store.put({ id, name, data });
+            const request = store.put({ id, name, data, ...extra });
             request.onsuccess = () => resolve();
             request.onerror = (e) => reject(e.target.error);
         });
@@ -242,19 +242,22 @@ async function restoreSavedState() {
 
         // 3. Restore credits file (do this last so worker selection can match the loaded credits list)
         const creditsAsset = await getAsset('credits_file');
-        if (creditsAsset) {
-            processCreditsFile(creditsAsset.data, creditsAsset.name);
-        } else {
-            // Auto-fetch default credits from server/Render if not in IndexedDB
-            fetch('CREDITOS.xlsx?t=' + Date.now())
-                .then(res => res.ok ? res.arrayBuffer() : null)
-                .then(b => {
-                    if (b) {
+        let loadedFreshServerCredits = false;
+        if (!creditsAsset || !creditsAsset.isManualUpload) {
+            try {
+                const res = await fetch('CREDITOS.xlsx?t=' + Date.now());
+                if (res && res.ok) {
+                    const b = await res.arrayBuffer();
+                    if (b && b.byteLength > 0) {
                         processCreditsFile(b, 'CREDITOS.xlsx');
-                        saveAsset('credits_file', 'CREDITOS.xlsx', b);
+                        await saveAsset('credits_file', 'CREDITOS.xlsx', b, { isManualUpload: false });
+                        loadedFreshServerCredits = true;
                     }
-                })
-                .catch(() => {});
+                }
+            } catch (_) {}
+        }
+        if (!loadedFreshServerCredits && creditsAsset) {
+            processCreditsFile(creditsAsset.data, creditsAsset.name);
         }
 
         // Load manual workers and sync list
@@ -1129,6 +1132,59 @@ function extractKardexData(rawRows, fallbackName = '') {
     };
 }
 
+// Helper: Asignar fechas distintas del Kardex a cada repetición de un curso por batería
+function assignDistinctKardexDatesToRequired(requiredCourses, kardexCourses) {
+    if (!requiredCourses || requiredCourses.length === 0 || !kardexCourses || kardexCourses.length === 0) {
+        return false;
+    }
+    const datesMap = {};
+    kardexCourses.forEach(kc => {
+        if (!kc || !kc.name || !kc.endDate) return;
+        const cleanK = cleanCourseName(kc.name);
+        if (!cleanK) return;
+        const dObj = kc.endDate instanceof Date ? kc.endDate : new Date(kc.endDate);
+        if (isNaN(dObj.getTime())) return;
+        const iso = dObj.toISOString().split('T')[0];
+        if (!datesMap[cleanK]) datesMap[cleanK] = [];
+        if (!datesMap[cleanK].some(existing => existing.toISOString().split('T')[0] === iso)) {
+            datesMap[cleanK].push(dObj);
+        }
+    });
+
+    const occTracker = {};
+    let updated = false;
+    requiredCourses.forEach(rc => {
+        const cleanRc = cleanCourseName(rc.name);
+        const batKey = `${rc.puestoType || 'CAPPA'}_${cleanCourseName(rc.bateria || '')}_${cleanRc}`;
+        const occIdx = occTracker[batKey] || 0;
+        occTracker[batKey] = occIdx + 1;
+
+        let candidateDates = datesMap[cleanRc] || null;
+        if (!candidateDates || candidateDates.length === 0) {
+            const merged = [];
+            Object.keys(datesMap).forEach(k => {
+                if (k.length >= 6 && cleanRc.length >= 6 && (k.includes(cleanRc) || cleanRc.includes(k))) {
+                    datesMap[k].forEach(d => {
+                        const iso = d.toISOString().split('T')[0];
+                        if (!merged.some(m => m.toISOString().split('T')[0] === iso)) {
+                            merged.push(d);
+                        }
+                    });
+                }
+            });
+            if (merged.length > 0) candidateDates = merged;
+        }
+
+        if (candidateDates && occIdx < candidateDates.length) {
+            if (!rc.endDate) {
+                rc.endDate = candidateDates[occIdx];
+                updated = true;
+            }
+        }
+    });
+    return updated;
+}
+
 // Helper: Sincronizar trabajadores desde archivos Kardex si no hay lista de créditos o si fueron cargados
 function syncWorkersFromHistory() {
     const historyWorkerNames = Object.keys(AppState.historyFiles);
@@ -1164,19 +1220,10 @@ function syncWorkersFromHistory() {
         }
 
         if (worker.requiredCourses && worker.requiredCourses.length > 0) {
-            // Si el trabajador ya tiene cursos de Batería/Créditos, solo enriquecer fechas sin inflar la lista
-            parsed.courses.forEach(kc => {
-                if (kc.endDate) {
-                    worker.requiredCourses.forEach(rc => {
-                        if (cleanCourseName(rc.name) === cleanCourseName(kc.name)) {
-                            if (!rc.endDate) {
-                                rc.endDate = kc.endDate;
-                                addedOrUpdated = true;
-                            }
-                        }
-                    });
-                }
-            });
+            // Si el trabajador ya tiene cursos de Batería/Créditos, asignar fechas distintas por repetición sin inflar la lista
+            if (assignDistinctKardexDatesToRequired(worker.requiredCourses, parsed.courses)) {
+                addedOrUpdated = true;
+            }
         } else {
             parsed.courses.forEach(kc => {
                 const isDup = worker.requiredCourses.some(rc => cleanCourseName(rc.name) === cleanCourseName(kc.name));
@@ -2075,12 +2122,12 @@ function mergeWorkersData() {
             map.set(k, w);
         } else {
             const existing = map.get(k);
-            existing.isManualWorker = true;
-            if (w.curp) existing.curp = w.curp;
-            if (w.rpe) existing.rpe = w.rpe;
-            if (w.cappa) existing.cappa = w.cappa;
-            if (w.cappi) existing.cappi = w.cappi;
-            if (w.puesto) existing.puesto = w.puesto;
+            // Solo rellenar campos faltantes para no sobrescribir baterías/puestos oficiales de CREDITOS
+            if (w.curp && !existing.curp) existing.curp = w.curp;
+            if (w.rpe && !existing.rpe) existing.rpe = w.rpe;
+            if (w.cappa && !existing.cappa) existing.cappa = w.cappa;
+            if (w.cappi && !existing.cappi) existing.cappi = w.cappi;
+            if (w.puesto && !existing.puesto) existing.puesto = w.puesto;
         }
     });
 
@@ -2261,6 +2308,9 @@ function processCreditsFile(fileBuffer, fileName, isMultiBatch = false, isLastFi
                         cappi: '',
                         puesto: puestoVal,
                         rpe: rpe,
+                        baterias: [],
+                        bateriasCappa: [],
+                        bateriasCappi: [],
                         requiredCourses: []
                     };
                 }
@@ -2269,27 +2319,33 @@ function processCreditsFile(fileBuffer, fileName, isMultiBatch = false, isLastFi
                 if (rpe && !workersMap[name].rpe) workersMap[name].rpe = rpe;
 
                 if (puestoVal) {
-                    if (type === 'CAPPA') workersMap[name].cappa = puestoVal;
-                    else if (type === 'CAPPI') workersMap[name].cappi = puestoVal;
+                    if (!workersMap[name].baterias.includes(puestoVal)) {
+                        workersMap[name].baterias.push(puestoVal);
+                    }
+                    if (type === 'CAPPA') {
+                        if (!workersMap[name].cappa) workersMap[name].cappa = puestoVal;
+                        if (!workersMap[name].bateriasCappa.includes(puestoVal)) {
+                            workersMap[name].bateriasCappa.push(puestoVal);
+                        }
+                    } else if (type === 'CAPPI') {
+                        if (!workersMap[name].cappi) workersMap[name].cappi = puestoVal;
+                        if (!workersMap[name].bateriasCappi.includes(puestoVal)) {
+                            workersMap[name].bateriasCappi.push(puestoVal);
+                        }
+                    }
                     if (!workersMap[name].puesto) workersMap[name].puesto = puestoVal;
-                    if (!workersMap[name].cappa) workersMap[name].cappa = puestoVal;
+                    if (!workersMap[name].cappa && type !== 'CAPPI') workersMap[name].cappa = puestoVal;
                 }
 
+                // Conservar TODAS las filas de cursos del archivo de Créditos (incluyendo cursos periódicos/repetidos en la misma batería)
                 if (courseName) {
-                    const isDup = workersMap[name].requiredCourses.some(rc =>
-                        rc.name.toUpperCase() === courseName.toUpperCase() &&
-                        rc.puestoType === type &&
-                        (rc.bateria || '').toUpperCase() === puestoVal.toUpperCase()
-                    );
-                    if (!isDup) {
-                        workersMap[name].requiredCourses.push({
-                            name: courseName,
-                            hours: hours,
-                            area: area,
-                            puestoType: type,
-                            bateria: puestoVal
-                        });
-                    }
+                    workersMap[name].requiredCourses.push({
+                        name: courseName,
+                        hours: hours,
+                        area: area,
+                        puestoType: type,
+                        bateria: puestoVal
+                    });
                 }
             }
         });
@@ -2331,9 +2387,21 @@ setupUploadZone('zone-courses', 'input-courses', async (files) => {
         const file = filesArray[i];
         const isLast = (i === filesArray.length - 1);
         const buffer = await file.arrayBuffer();
-        processCreditsFile(buffer, file.name, filesArray.length > 1, isLast);
         if (i === 0) {
-            await saveAsset('credits_file', file.name, buffer);
+            await saveAsset('credits_file', file.name, buffer, { isManualUpload: true });
+        }
+        processCreditsFile(buffer, file.name, filesArray.length > 1, isLast);
+    }
+    // Al subir un nuevo archivo de Créditos, limpiar bajas previas y forzar selección completa de los cursos cargados
+    if (rawCreditsWorkers && rawCreditsWorkers.length > 0) {
+        rawCreditsWorkers.forEach(w => {
+            const cleanW = w.name.trim().toUpperCase();
+            localStorage.removeItem(`cfe_deleted_courses_${cleanW}`);
+            localStorage.removeItem(`cfe_credits_course_count_${cleanW}`);
+        });
+        if (AppState.selectedWorker) {
+            const refreshed = AppState.workers.find(w => w.name === AppState.selectedWorker.name);
+            if (refreshed) selectWorker(refreshed, true);
         }
     }
     if (filesArray.length > 1) {
@@ -2528,18 +2596,8 @@ async function parseHistoryFiles(files) {
 
                 // 4. Cruzar cursos con el archivo CCHL/Kardex
                 if (worker.requiredCourses && worker.requiredCourses.length > 0) {
-                    // Si el trabajador ya tiene cursos de Batería/Créditos, ÚNICAMENTE actualizamos fechas de acreditación sin inflar la lista
-                    parsed.courses.forEach(kc => {
-                        if (kc.endDate) {
-                            worker.requiredCourses.forEach(existingCourse => {
-                                if (cleanCourseName(existingCourse.name) === cleanCourseName(kc.name)) {
-                                    if (!existingCourse.endDate) {
-                                        existingCourse.endDate = kc.endDate;
-                                    }
-                                }
-                            });
-                        }
-                    });
+                    // Si el trabajador ya tiene cursos de Batería/Créditos, asignar fechas distintas de acreditación por repetición sin inflar la lista
+                    assignDistinctKardexDatesToRequired(worker.requiredCourses, parsed.courses);
                 } else {
                     // Fallback: Si el trabajador no tenía cursos definidos previamente por Créditos, usamos los del Kardex
                     parsed.courses.forEach(kc => {
@@ -2810,8 +2868,15 @@ function selectWorker(worker, resetSelection = true) {
     actWorkerCurp.textContent = wCurp;
     actWorkerRpeBadge.textContent = `RPE: ${wRpe}`;
     const wPuesto = worker.puesto || worker.cappa || worker.cappi || '';
-    actWorkerCappa.textContent = worker.cappa || wPuesto || 'Sin Puesto Asignado';
-    actWorkerCappi.textContent = worker.cappi || 'Sin Puesto Asignado';
+    const cappaDisplay = (worker.bateriasCappa && worker.bateriasCappa.length > 0)
+        ? worker.bateriasCappa.join(' • ')
+        : (worker.cappa || wPuesto || 'Sin Puesto Asignado');
+    const cappiDisplay = (worker.bateriasCappi && worker.bateriasCappi.length > 0)
+        ? worker.bateriasCappi.join(' • ')
+        : (worker.cappi || 'Sin Puesto Asignado');
+    actWorkerCappa.textContent = cappaDisplay;
+    actWorkerCappi.textContent = cappiDisplay;
+    activeCourseBatteryFilter = 'all';
 
     // Show/hide manual worker badge and edit/delete buttons
     const manualBadge = document.getElementById('act-worker-manual-badge');
@@ -2879,11 +2944,30 @@ function resetActiveWorkerJefesDefaults() {
     showNotification("Firmantes restablecidos a valores predeterminados.");
 }
 
+function getCourseStateKey(workerName, course) {
+    const cleanName = (workerName || '').trim().toUpperCase();
+    if (course.isManual && course.manualId) {
+        return `cfe_course_state_${cleanName}_manual_${course.manualId}`;
+    }
+    const baseName = course.originalName || course.name;
+    const baseType = course.originalPuestoType || course.puestoType || 'CAPPA';
+    const cleanNameCourse = cleanCourseName(baseName);
+    const cleanBat = cleanCourseName(course.bateria || '');
+    const occSuffix = (course.occurrenceIndex && course.occurrenceIndex > 0) ? `_occ${course.occurrenceIndex}` : '';
+    return `cfe_course_state_${cleanName}_${cleanNameCourse}_${baseType}_${cleanBat}${occSuffix}`;
+}
+
+function getCourseDeleteKey(course) {
+    const baseName = (course.originalName || course.name || '').toUpperCase();
+    const baseType = course.originalPuestoType || course.puestoType || 'CAPPA';
+    const bat = (course.bateria || '').toUpperCase();
+    const occ = course.occurrenceIndex || 0;
+    return `${baseName}_${baseType}_${bat}_#${occ}`;
+}
+
 function saveCourseState(workerName, course) {
     if (!workerName || !course) return;
-    const cleanName = workerName.trim().toUpperCase();
-    const cleanNameCourse = cleanCourseName(course.name);
-    const stateKey = `cfe_course_state_${cleanName}_${cleanNameCourse}_${course.puestoType}_${cleanCourseName(course.bateria || '')}`;
+    const stateKey = getCourseStateKey(workerName, course);
     const state = {
         endDate: course.endDate ? course.endDate.toISOString().split('T')[0] : null,
         startDate: course.startDate ? course.startDate.toISOString().split('T')[0] : null,
@@ -2891,14 +2975,14 @@ function saveCourseState(workerName, course) {
         manualInstructor: course.manualInstructor,
         selected: selectedCourseIds.has(course.id),
         hours: course.hours,
-        customName: course.name
+        customName: course.name,
+        customPuestoType: course.puestoType
     };
     localStorage.setItem(stateKey, JSON.stringify(state));
 }
 
 function loadCoursesForSelectedWorker(resetSelection) {
     const worker = AppState.selectedWorker;
-    const required = worker.requiredCourses || [];
     AppState.workerCoursesList = [];
 
     // Rebuild selectedCourseIds dynamically to avoid index mismatches
@@ -2924,8 +3008,8 @@ function loadCoursesForSelectedWorker(resetSelection) {
         if (key) historyData = AppState.historyFiles[key];
     }
 
-    // Map courseName in Kardex -> Date (with dynamic header scanning)
-    const kardexCoursesMap = {};
+    // Map courseName in Kardex -> Array of distinct Dates (supporting repeated periodic courses)
+    const kardexCoursesDatesMap = {};
     if (historyData) {
         // Find headers dynamically in the first 25 rows of Kardex
         let courseColIdx = 2; // Fallback to index 2 (Col C)
@@ -2982,7 +3066,13 @@ function loadCoursesForSelectedWorker(resetSelection) {
                 const cleanCourse = cleanCourseName(String(rawCourse));
                 const parsedDate = parseExcelDate(rawDate);
                 if (cleanCourse && parsedDate) {
-                    kardexCoursesMap[cleanCourse] = parsedDate;
+                    const iso = parsedDate.toISOString().split('T')[0];
+                    if (!kardexCoursesDatesMap[cleanCourse]) {
+                        kardexCoursesDatesMap[cleanCourse] = [];
+                    }
+                    if (!kardexCoursesDatesMap[cleanCourse].some(d => d.toISOString().split('T')[0] === iso)) {
+                        kardexCoursesDatesMap[cleanCourse].push(parsedDate);
+                    }
                 }
             }
         }
@@ -3004,51 +3094,103 @@ function loadCoursesForSelectedWorker(resetSelection) {
         }
     }
 
+    // Si cambió el total de cursos del archivo de Créditos para este trabajador, limpiar bajas obsoletas y marcar todos para imprimir
+    const countKey = `cfe_credits_course_count_${cleanName}`;
+    const prevCountStr = localStorage.getItem(countKey);
+    const creditsCountChanged = (requiredCoursesList.length > 0 && prevCountStr !== String(requiredCoursesList.length));
+    if (creditsCountChanged) {
+        localStorage.setItem(countKey, String(requiredCoursesList.length));
+        localStorage.removeItem(`cfe_deleted_courses_${cleanName}`);
+    }
+
     const combined = [];
     requiredCoursesList.forEach(c => {
         combined.push({
             name: c.name,
+            originalName: c.name,
             hours: c.hours,
             area: c.area,
             puestoType: c.puestoType,
+            originalPuestoType: c.puestoType,
             bateria: c.bateria || '',
+            endDate: c.endDate || null,
             isManual: false
         });
     });
 
     const manualKey = `cfe_manual_courses_${cleanName}`;
     const manualCourses = JSON.parse(localStorage.getItem(manualKey)) || [];
-    manualCourses.forEach(c => {
-        const isDup = combined.some(cc => cc.name.toUpperCase() === c.name.toUpperCase() && cc.puestoType === c.puestoType);
-        if (!isDup) {
-            combined.push({
-                name: c.name,
-                hours: c.hours,
-                area: c.area || '2600-EDUCACION',
-                puestoType: c.puestoType,
-                bateria: c.bateria || '',
-                isManual: true
-            });
-        }
+    manualCourses.forEach((c, mIdx) => {
+        combined.push({
+            name: c.name,
+            originalName: c.name,
+            hours: c.hours,
+            area: c.area || '2600-EDUCACION',
+            puestoType: c.puestoType,
+            originalPuestoType: c.puestoType,
+            bateria: c.bateria || '',
+            manualId: c.manualId || null,
+            manualIdx: mIdx,
+            isManual: true
+        });
     });
 
-    // Check soft-deleted courses
+    // Asignar índice estable de ocurrencia por (curso, tipo, batería) antes de filtrar eliminados
+    const occCounter = {};
+    combined.forEach(item => {
+        const groupKey = `${cleanCourseName(item.originalName)}_${item.originalPuestoType || 'CAPPA'}_${cleanCourseName(item.bateria || '')}`;
+        const idx = occCounter[groupKey] || 0;
+        item.occurrenceIndex = idx;
+        item._groupKey = groupKey;
+        occCounter[groupKey] = idx + 1;
+    });
+
+    // Check soft-deleted courses (instance-specific)
     const delKey = `cfe_deleted_courses_${cleanName}`;
     const deletedList = JSON.parse(localStorage.getItem(delKey)) || [];
 
+    const visibleItems = combined.filter(req => !deletedList.includes(getCourseDeleteKey(req)));
+
+    // Calcular numeración visible (#1/11, #2/11...) entre las ocurrencias activas de cada batería
+    const visibleGroupTotals = {};
+    visibleItems.forEach(req => {
+        visibleGroupTotals[req._groupKey] = (visibleGroupTotals[req._groupKey] || 0) + 1;
+    });
+    const visibleGroupSeen = {};
+
     let currentId = 0;
-    combined.forEach((req) => {
-        const isDeleted = deletedList.includes(`${req.name.toUpperCase()}_${req.puestoType}`);
-        if (isDeleted) return; // Skip deleted
+    visibleItems.forEach((req) => {
+        visibleGroupSeen[req._groupKey] = (visibleGroupSeen[req._groupKey] || 0) + 1;
+        const displayOccurrence = visibleGroupSeen[req._groupKey];
+        const totalOccurrences = visibleGroupTotals[req._groupKey] || 1;
 
-        const cleanReqName = cleanCourseName(req.name);
-        let endDate = req.endDate ? (req.endDate instanceof Date ? req.endDate : new Date(req.endDate)) : (kardexCoursesMap[cleanReqName] || null);
+        const cleanReqName = cleanCourseName(req.originalName || req.name);
+        const occIdx = req.occurrenceIndex || 0;
 
-        // Fuzzy matches check in Kardex
-        if (!endDate) {
-            const fuzzyKey = Object.keys(kardexCoursesMap).find(k => k.includes(cleanReqName) || cleanReqName.includes(k));
-            if (fuzzyKey) endDate = kardexCoursesMap[fuzzyKey];
+        // Buscar la fecha correspondiente a esta ocurrencia en el Kardex (evitando repetir la misma fecha en las N repeticiones)
+        let kardexMatchedDate = null;
+        const exactDates = kardexCoursesDatesMap[cleanReqName];
+        if (exactDates && exactDates.length > 0) {
+            kardexMatchedDate = occIdx < exactDates.length ? exactDates[occIdx] : null;
+        } else {
+            const mergedFuzzyDates = [];
+            Object.keys(kardexCoursesDatesMap).forEach(k => {
+                if (k.length >= 6 && cleanReqName.length >= 6 && (k.includes(cleanReqName) || cleanReqName.includes(k))) {
+                    kardexCoursesDatesMap[k].forEach(d => {
+                        const iso = d.toISOString().split('T')[0];
+                        if (!mergedFuzzyDates.some(m => m.toISOString().split('T')[0] === iso)) {
+                            mergedFuzzyDates.push(d);
+                        }
+                    });
+                }
+            });
+            if (mergedFuzzyDates.length > 0 && occIdx < mergedFuzzyDates.length) {
+                kardexMatchedDate = mergedFuzzyDates[occIdx];
+            }
         }
+
+        let endDate = kardexMatchedDate || (req.endDate ? (req.endDate instanceof Date ? req.endDate : new Date(req.endDate)) : null);
+        const hasKardexDate = !!endDate;
 
         // Assign random instructor from catalog matching date condition (< 2018 or >= 2018)
         let randInst = pickRandomInstructor('', endDate);
@@ -3056,53 +3198,80 @@ function loadCoursesForSelectedWorker(resetSelection) {
         const courseObj = {
             id: currentId++,
             name: req.name,
+            originalName: req.originalName || req.name,
             hours: req.hours || 40,
             area: req.area || '2600-EDUCACION',
             puestoType: req.puestoType || 'CAPPA',
+            originalPuestoType: req.originalPuestoType || req.puestoType || 'CAPPA',
             bateria: req.bateria || '',
+            occurrenceIndex: occIdx,
+            displayOccurrence: displayOccurrence,
+            totalOccurrences: totalOccurrences,
+            manualId: req.manualId || null,
             isManual: req.isManual,
             instructorMode: 'random',
             randomInstructor: randInst,
             manualInstructor: randInst,
             endDate: endDate,
             startDate: null,
-            fromKardex: !!endDate,
+            fromKardex: hasKardexDate,
             manualDate: !endDate
         };
 
-        // Apply saved custom state if exists
-        const stateKey = `cfe_course_state_${cleanName}_${cleanReqName}_${req.puestoType}_${cleanCourseName(req.bateria || '')}`;
-        const savedStateStr = localStorage.getItem(stateKey);
+        // Apply saved custom state if exists (fallback to legacy key for manual courses without manualId)
+        let stateKey = getCourseStateKey(cleanName, courseObj);
+        let savedStateStr = localStorage.getItem(stateKey);
+        if (!savedStateStr && courseObj.isManual && !courseObj.manualId) {
+            const legacyManualKey = `cfe_course_state_${cleanName}_${cleanReqName}_${courseObj.originalPuestoType}`;
+            savedStateStr = localStorage.getItem(legacyManualKey);
+        }
         let shouldSelect = true; // Default selected for printing
 
         if (savedStateStr) {
             try {
                 const savedState = JSON.parse(savedStateStr);
                 if (savedState.customName) courseObj.name = savedState.customName;
+                if (savedState.customPuestoType) courseObj.puestoType = savedState.customPuestoType;
                 if (savedState.hours !== undefined && !isNaN(savedState.hours) && savedState.hours > 0) {
                     courseObj.hours = parseInt(savedState.hours);
                 }
                 if (savedState.instructorMode) courseObj.instructorMode = savedState.instructorMode;
                 if (savedState.manualInstructor) {
                     courseObj.manualInstructor = savedState.manualInstructor;
-                    if (!AppState.instructors.includes(savedState.manualInstructor)) {
+                    if (!AppState.instructors.includes(savedState.manualInstructor) &&
+                        !INSTRUCTORS_HISTORIC_EXCLUSIVE.includes(savedState.manualInstructor)) {
                         AppState.instructors.push(savedState.manualInstructor);
                     }
                 }
                 if (savedState.endDate !== undefined) {
                     if (savedState.endDate) {
-                        courseObj.endDate = new Date(savedState.endDate);
+                        const dateStr = String(savedState.endDate);
+                        courseObj.endDate = dateStr.length === 10 ? new Date(dateStr + 'T12:00:00') : new Date(dateStr);
                         courseObj.manualDate = false;
-                    } else {
+                    } else if (!hasKardexDate) {
                         courseObj.endDate = null;
                         courseObj.manualDate = true;
                     }
                 }
-                if (savedState.selected !== undefined) {
+                if (!creditsCountChanged && savedState.selected !== undefined) {
                     shouldSelect = savedState.selected;
+                } else if (creditsCountChanged && savedState.selected === false) {
+                    savedState.selected = true;
+                    localStorage.setItem(stateKey, JSON.stringify(savedState));
                 }
             } catch (e) {
                 console.error("Error loading saved course state:", e);
+            }
+        }
+
+        // Asegurar que el instructor aleatorio respete estrictamente la época (< 2018 vs >= 2018) de la fecha final
+        if (courseObj.endDate) {
+            const strictRandomPool = getRandomInstructorsPoolForDate(courseObj.endDate);
+            if (!strictRandomPool.includes(courseObj.randomInstructor)) {
+                courseObj.randomInstructor = pickRandomInstructor('', courseObj.endDate);
+                if (courseObj.instructorMode === 'random') {
+                    courseObj.manualInstructor = courseObj.randomInstructor;
+                }
             }
         }
 
@@ -3176,6 +3345,9 @@ function renderCoursesTableForActiveWorker() {
         instOptionsHtml += `<option value="__custom__">+ Otro instructor...</option>`;
 
         let nameCellHtml = `<div style="display:flex; flex-direction:column; gap:2px;"><div style="display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap;"><span>${course.name}</span>`;
+        if (course.totalOccurrences && course.totalOccurrences > 1) {
+            nameCellHtml += `<span class="badge" style="background: rgba(148, 163, 184, 0.12); color: #cbd5e1; font-size: 9px; padding: 1px 5px; border: 1px solid rgba(148, 163, 184, 0.25);" title="Constancia ${course.displayOccurrence} de ${course.totalOccurrences} para este curso en la batería">#${course.displayOccurrence}/${course.totalOccurrences}</span>`;
+        }
         if (course.fromKardex) {
             nameCellHtml += `<span class="badge" style="background: rgba(16, 185, 129, 0.15); color: #34d399; font-size: 9px; padding: 2px 6px; border: 1px solid rgba(16, 185, 129, 0.3);">Kardex</span>`;
         }
@@ -3246,7 +3418,7 @@ function renderCoursesTableForActiveWorker() {
         tableCoursesBody.appendChild(tr);
     });
 
-        // Update filter counts
+    // Update filter counts
     const totalAll = AppState.workerCoursesList.length;
     const totalCappa = AppState.workerCoursesList.filter(c => c.puestoType === 'CAPPA').length;
     const totalCappi = AppState.workerCoursesList.filter(c => c.puestoType === 'CAPPI').length;
@@ -3258,27 +3430,80 @@ function renderCoursesTableForActiveWorker() {
     const elCappi = document.getElementById('count-filter-cappi');
     if (elCappi) elCappi.textContent = totalCappi;
 
+    // Renderizar píldoras dinámicas por Batería cuando el trabajador tiene baterías registradas
+    const batContainer = document.getElementById('battery-filter-pills');
+    if (batContainer) {
+        batContainer.innerHTML = '';
+        const batteryCounts = {};
+        AppState.workerCoursesList.forEach(c => {
+            const b = (c.bateria || '').trim();
+            if (b) batteryCounts[b] = (batteryCounts[b] || 0) + 1;
+        });
+        const batteries = Object.keys(batteryCounts);
+        if (batteries.length > 1) {
+            batteries.forEach(bat => {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'btn btn-secondary filter-pill' + (activeCourseBatteryFilter === bat ? ' active' : '');
+                btn.style.cssText = 'padding:4px 10px; font-size:10.5px; border-radius:6px; border-color: rgba(148, 163, 184, 0.3); color:#e2e8f0;';
+                btn.textContent = `${bat} (${batteryCounts[bat]})`;
+                btn.onclick = () => setCourseBatteryFilter(bat);
+                batContainer.appendChild(btn);
+            });
+        }
+    }
+
     updateSelectedCount();
+    filterCoursesTable();
 }
 
 let activeCourseFilterType = 'all';
+let activeCourseBatteryFilter = 'all';
 
 function setCourseFilterType(type) {
     activeCourseFilterType = type;
+    if (type === 'all') {
+        activeCourseBatteryFilter = 'all';
+    }
     document.querySelectorAll('.filter-pill').forEach(b => b.classList.remove('active'));
     const btnId = `btn-filter-${type.toLowerCase()}`;
     const activeBtn = document.getElementById(btnId);
     if (activeBtn) activeBtn.classList.add('active');
+    if (activeCourseBatteryFilter !== 'all') {
+        document.querySelectorAll('#battery-filter-pills .filter-pill').forEach(b => {
+            if (b.textContent.startsWith(activeCourseBatteryFilter + ' (')) b.classList.add('active');
+        });
+    }
+    filterCoursesTable();
+}
+
+function setCourseBatteryFilter(bateriaName) {
+    if (activeCourseBatteryFilter === bateriaName) {
+        activeCourseBatteryFilter = 'all';
+    } else {
+        activeCourseBatteryFilter = bateriaName;
+        activeCourseFilterType = 'all';
+    }
+    document.querySelectorAll('.filter-pill').forEach(b => b.classList.remove('active'));
+    if (activeCourseBatteryFilter === 'all') {
+        const allBtn = document.getElementById('btn-filter-all');
+        if (allBtn) allBtn.classList.add('active');
+    } else {
+        document.querySelectorAll('#battery-filter-pills .filter-pill').forEach(b => {
+            if (b.textContent.startsWith(activeCourseBatteryFilter + ' (')) b.classList.add('active');
+        });
+    }
     filterCoursesTable();
 }
 
 // Filter courses table dynamically based on search input and filter pill
 function filterCoursesTable() {
-    const query = (document.getElementById('search-courses-input').value || '').toLowerCase().trim();
+    const searchEl = document.getElementById('search-courses-input');
+    const query = (searchEl ? searchEl.value : '').toLowerCase().trim();
     const rows = document.querySelectorAll('#table-courses-dashboard-body tr');
 
     rows.forEach(row => {
-        if (row.cells.length === 1 && row.cells[0].colSpan === 7) return;
+        if (row.cells.length <= 1) return;
 
         const courseIdStr = row.id.replace('course-row-', '');
         const courseId = parseInt(courseIdStr);
@@ -3287,8 +3512,9 @@ function filterCoursesTable() {
         const nameText = (course ? (course.name + ' ' + (course.bateria || '')) : row.textContent).toLowerCase();
         const matchesQuery = !query || nameText.includes(query);
         const matchesType = (activeCourseFilterType === 'all') || (course && course.puestoType === activeCourseFilterType);
+        const matchesBat = (activeCourseBatteryFilter === 'all') || (course && (course.bateria || '').trim() === activeCourseBatteryFilter);
 
-        if (matchesQuery && matchesType) {
+        if (matchesQuery && matchesType && matchesBat) {
             row.style.display = '';
         } else {
             row.style.display = 'none';
@@ -3300,7 +3526,7 @@ function toggleAllVisibleCourses(selectState) {
     const rows = document.querySelectorAll('#table-courses-dashboard-body tr');
     rows.forEach(row => {
         if (row.style.display === 'none') return;
-        if (row.cells.length === 1 && row.cells[0].colSpan === 7) return;
+        if (row.cells.length <= 1) return;
         const courseId = parseInt(row.id.replace('course-row-', ''));
         const chk = row.querySelector('input[type="checkbox"]');
         if (chk) {
@@ -3440,13 +3666,50 @@ function updateCourseEndDate(id, val) {
     }
 }
 
+// Generar fecha hábil aleatoria evitando colisionar con otras repeticiones del mismo curso en la misma batería
+function generateDistinctWeekdayForCourse(course, minYear = 2016, maxYear = 2025) {
+    const targetCleanName = cleanCourseName(course.name);
+    const targetCleanBat = cleanCourseName(course.bateria || '');
+    const usedIsos = new Set();
+    const usedYears = new Set();
+
+    (AppState.workerCoursesList || []).forEach(other => {
+        if (other.id === course.id || !other.endDate) return;
+        if (cleanCourseName(other.name) === targetCleanName && cleanCourseName(other.bateria || '') === targetCleanBat) {
+            const dObj = other.endDate instanceof Date ? other.endDate : new Date(other.endDate);
+            if (!isNaN(dObj.getTime())) {
+                usedIsos.add(dObj.toISOString().split('T')[0]);
+                usedYears.add(dObj.getFullYear());
+            }
+        }
+    });
+
+    // Primero intentar encontrar un día hábil en un año aún no utilizado para ese curso
+    for (let i = 0; i < 45; i++) {
+        const candidate = generateRandomWeekday(minYear, maxYear);
+        const iso = candidate.toISOString().split('T')[0];
+        if (!usedYears.has(candidate.getFullYear()) && !usedIsos.has(iso)) {
+            return candidate;
+        }
+    }
+    // Si ya se cubrieron todos los años disponibles (ej. 11 repeticiones en 10 años), evitar cualquier fecha exacta repetida
+    for (let i = 0; i < 80; i++) {
+        const candidate = generateRandomWeekday(minYear, maxYear);
+        const iso = candidate.toISOString().split('T')[0];
+        if (!usedIsos.has(iso)) {
+            return candidate;
+        }
+    }
+    return generateRandomWeekday(minYear, maxYear);
+}
+
 // Trigger single random date button
 function triggerSingleRandomDate(id) {
     const course = AppState.workerCoursesList.find(c => c.id === id);
     if (course) {
         const minYear = parseInt(document.getElementById('config-rand-min-year').value) || 2016;
         const maxYear = parseInt(document.getElementById('config-rand-max-year').value) || 2025;
-        const randDate = generateRandomWeekday(minYear, maxYear);
+        const randDate = generateDistinctWeekdayForCourse(course, minYear, maxYear);
 
         course.endDate = randDate;
         course.startDate = calculateStartDate(randDate, course.hours);
@@ -3481,7 +3744,7 @@ function generateRandomDatesForEmptyCourses() {
     let updated = 0;
     AppState.workerCoursesList.forEach(course => {
         if (!course.endDate) {
-            const randDate = generateRandomWeekday(minYear, maxYear);
+            const randDate = generateDistinctWeekdayForCourse(course, minYear, maxYear);
             course.endDate = randDate;
             course.startDate = calculateStartDate(randDate, course.hours);
             course.manualDate = true;
@@ -3943,7 +4206,15 @@ async function generateSeparateZipDocuments() {
 
             const cleanCourseName = course.name.replace(/[\/\\?%*:|"<>]/g, '-');
             const batFolder = course.bateria ? course.bateria.replace(/[\/\\?%*:|"<>]/g, '-').trim() : '';
-            const filePath = batFolder ? `${batFolder}/DC-3 - ${wName.toUpperCase()} - ${cleanCourseName.toUpperCase()}.docx` : `DC-3 - ${wName.toUpperCase()} - ${cleanCourseName.toUpperCase()}.docx`;
+            const baseFilePath = batFolder
+                ? `${batFolder}/DC-3 - ${wName.toUpperCase()} - ${cleanCourseName.toUpperCase()}`
+                : `DC-3 - ${wName.toUpperCase()} - ${cleanCourseName.toUpperCase()}`;
+            let filePath = `${baseFilePath}.docx`;
+            let dupIdx = 2;
+            while (zip.files[filePath]) {
+                filePath = `${baseFilePath} (${dupIdx}).docx`;
+                dupIdx++;
+            }
             zip.file(filePath, out);
         }
 
@@ -4255,15 +4526,11 @@ function addManualCourse() {
     const manualKey = `cfe_manual_courses_${cleanName}`;
     let manualList = JSON.parse(localStorage.getItem(manualKey)) || [];
 
-    // Prevent duplicates
-    const isDup = manualList.some(c => c.name.toUpperCase() === name.toUpperCase() && c.puestoType === puestoType);
-    if (isDup) {
-        showNotification("Este curso manual ya existe para este trabajador.", true);
-        return;
-    }
+    const manualId = `${Date.now()}_${Math.floor(Math.random() * 1000)}`;
 
-    // Save manual course
+    // Save manual course (permitiendo múltiples repeticiones si se requieren)
     manualList.push({
+        manualId: manualId,
         name: name,
         hours: hours,
         area: '2600-EDUCACION',
@@ -4272,8 +4539,7 @@ function addManualCourse() {
     localStorage.setItem(manualKey, JSON.stringify(manualList));
 
     // Save custom state (date and instructor) immediately
-    const cleanNameCourse = cleanCourseName(name);
-    const stateKey = `cfe_course_state_${cleanName}_${cleanNameCourse}_${puestoType}`;
+    const stateKey = `cfe_course_state_${cleanName}_manual_${manualId}`;
 
     const state = {
         endDate: endDateVal ? endDateVal : null,
@@ -4292,7 +4558,8 @@ function addManualCourse() {
 
     // Select this new course by default!
     setTimeout(() => {
-        const newCourse = AppState.workerCoursesList.find(c => c.name.toUpperCase() === name.toUpperCase() && c.puestoType === puestoType);
+        const newCourse = AppState.workerCoursesList.find(c => c.manualId === manualId) ||
+                          AppState.workerCoursesList.find(c => c.name.toUpperCase() === name.toUpperCase() && c.puestoType === puestoType);
         if (newCourse) {
             selectedCourseIds.add(newCourse.id);
             saveCourseState(AppState.selectedWorker.name, newCourse);
@@ -4302,7 +4569,7 @@ function addManualCourse() {
     }, 50);
 }
 
-function deleteManualCourse(courseName, puestoType) {
+function deleteManualCourse(courseName, puestoType, manualId = null) {
     if (!AppState.selectedWorker) return;
     if (confirm(`¿Estás seguro de que deseas eliminar el curso manual "${courseName}"?`)) {
         playSound('click');
@@ -4310,12 +4577,22 @@ function deleteManualCourse(courseName, puestoType) {
         const manualKey = `cfe_manual_courses_${cleanName}`;
         let manualList = JSON.parse(localStorage.getItem(manualKey)) || [];
 
-        manualList = manualList.filter(c => !(c.name.toUpperCase() === courseName.toUpperCase() && c.puestoType === puestoType));
+        if (manualId) {
+            manualList = manualList.filter(c => c.manualId !== manualId);
+            localStorage.removeItem(`cfe_course_state_${cleanName}_manual_${manualId}`);
+        } else {
+            let removedOne = false;
+            manualList = manualList.filter(c => {
+                if (!removedOne && c.name.toUpperCase() === courseName.toUpperCase() && c.puestoType === puestoType) {
+                    removedOne = true;
+                    return false;
+                }
+                return true;
+            });
+            const stateKey = `cfe_course_state_${cleanName}_${cleanCourseName(courseName)}_${puestoType}`;
+            localStorage.removeItem(stateKey);
+        }
         localStorage.setItem(manualKey, JSON.stringify(manualList));
-
-        // Also delete its custom course state
-        const stateKey = `cfe_course_state_${cleanName}_${cleanCourseName(courseName)}_${puestoType}`;
-        localStorage.removeItem(stateKey);
 
         showNotification("Curso manual eliminado.");
         loadCoursesForSelectedWorker(false);
@@ -4488,15 +4765,19 @@ function toggleCoursePuestoType(courseId) {
 function deleteAnyCourse(courseId) {
     const course = AppState.workerCoursesList.find(c => c.id === courseId);
     if (!course || !AppState.selectedWorker) return;
-    if (!confirm(`¿Deseas eliminar el curso "${course.name}" (${course.puestoType}) para este trabajador?`)) return;
+    const batLabel = course.bateria ? ` [${course.bateria}]` : '';
+    if (!confirm(`¿Deseas eliminar esta constancia del curso "${course.name}"${batLabel} (${course.puestoType}) para este trabajador?`)) return;
 
     const cleanName = AppState.selectedWorker.name.trim().toUpperCase();
     if (course.isManual) {
-        deleteManualCourse(course.name, course.puestoType);
+        deleteManualCourse(course.name, course.puestoType, course.manualId);
     } else {
         const delKey = `cfe_deleted_courses_${cleanName}`;
         let deletedList = JSON.parse(localStorage.getItem(delKey)) || [];
-        deletedList.push(`${course.name.toUpperCase()}_${course.puestoType}`);
+        const targetDelKey = getCourseDeleteKey(course);
+        if (!deletedList.includes(targetDelKey)) {
+            deletedList.push(targetDelKey);
+        }
         localStorage.setItem(delKey, JSON.stringify(deletedList));
         loadCoursesForSelectedWorker(false);
         showNotification(`Curso "${course.name}" eliminado de la lista.`);
@@ -4512,17 +4793,18 @@ function duplicateCourse(courseId) {
     const manualKey = `cfe_manual_courses_${cleanName}`;
     let manualList = JSON.parse(localStorage.getItem(manualKey)) || [];
 
-    const newName = `${course.name} (MOD)`;
+    const manualId = `${Date.now()}_${Math.floor(Math.random() * 1000)}`;
     manualList.push({
-        name: newName,
+        manualId: manualId,
+        name: course.name,
         hours: course.hours,
         area: course.area || '2600-EDUCACION',
-        puestoType: course.puestoType || 'CAPPA'
+        puestoType: course.puestoType || 'CAPPA',
+        bateria: course.bateria || ''
     });
     localStorage.setItem(manualKey, JSON.stringify(manualList));
 
-    const cleanCourse = cleanCourseName(newName);
-    const stateKey = `cfe_course_state_${cleanName}_${cleanCourse}_${course.puestoType}_`;
+    const stateKey = `cfe_course_state_${cleanName}_manual_${manualId}`;
     localStorage.setItem(stateKey, JSON.stringify({
         endDate: course.endDate ? course.endDate.toISOString().split('T')[0] : null,
         instructorMode: course.instructorMode,
@@ -4532,7 +4814,7 @@ function duplicateCourse(courseId) {
     }));
 
     loadCoursesForSelectedWorker(false);
-    showNotification(`Curso duplicado como "${newName}".`);
+    showNotification(`Curso "${course.name}" duplicado correctamente.`);
 }
 
 // 5. Editar Nombre del Curso
